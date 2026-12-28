@@ -69,7 +69,11 @@ function setServerUI(ok, data) {
       }
       if (fparts.length) filterText = '（' + fparts.join('，') + '）';
     }
-    const qaText = data.qa ? `AI 问答开启${filterText}` : 'AI 问答关闭';
+    let ctxText = '';
+    if (data.qa && Array.isArray(data.qa_context_files) && data.qa_context_files.length) {
+      ctxText = ` · 背景: ${data.qa_context_files.join(' + ')}`;
+    }
+    const qaText = data.qa ? `AI 问答开启${filterText}${ctxText}` : 'AI 问答关闭';
     els.route.textContent = `${stt} · ${data.source || 'auto'} → ${data.target || '中文'} · ${enabled} · ${qaText}`;
   } else {
     els.serverText.textContent = '本地服务未启动';

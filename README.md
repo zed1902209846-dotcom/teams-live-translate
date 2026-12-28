@@ -114,9 +114,9 @@ teams-live-translate/extension
 cp server/context.example.md server/context.md
 ```
 
-写下课程名称、当前主题、术语表、项目背景、你的身份/回答风格。这些内容会随问答一起发给 DeepSeek（`context.md` 已加入 `.gitignore`，你自己的背景资料不会被提交）。
+写下课程名称、当前主题、术语表、项目背景、你的身份/回答风格。这些内容会随问答一起发给 DeepSeek（`context.md` 与 `slides_context.md` 已加入 `.gitignore`，你自己的背景与 PPT 资料不会被提交）。也支持在 `.env` 里用逗号指定多个背景文件（例如 `QA_CONTEXT_FILE=context.md,slides_context.md`），扩展弹窗会显示已加载的背景文件名。
 
-相关配置（`server/.env`）：`QA_ENABLED=true`、`QA_MODEL=`（留空用翻译模型）、`QA_CONTEXT_FILE=context.md`、`QA_CONTEXT_MAX_CHARS=16000`、`QA_DEDUPE_S=90`。
+相关配置（`server/.env`）：`QA_ENABLED=true`、`QA_MODEL=`（留空用翻译模型）、`QA_CONTEXT_FILE=context.md`、`QA_CONTEXT_MAX_CHARS=36000`、`QA_DEDUPE_S=90`。
 
 > 注意：参考答案由 AI 根据听到的内容生成，可能不准确或不完整，仅供理解和组织回答参考；重要内容请自己核对。
 
@@ -143,8 +143,8 @@ cp server/context.example.md server/context.md
 | `TRANSLATE_MODEL` | `deepseek-chat` | 翻译模型 |
 | `QA_ENABLED` | `true` | 是否开启「老师提问 → 问题 + 参考答案」 |
 | `QA_MODEL` | 空 | 问答专用模型，留空则沿用 `TRANSLATE_MODEL` |
-| `QA_CONTEXT_FILE` | `context.md` | 课程/项目背景文件（写好主题、术语表、项目事实会明显提升答案质量） |
-| `QA_CONTEXT_MAX_CHARS` | `16000` | 注入问答的背景文件最大字符数 |
+| `QA_CONTEXT_FILE` | `context.md` | 课程/项目/PPT 背景文件（支持逗号分隔多个文件，如 `context.md,slides_context.md`） |
+| `QA_CONTEXT_MAX_CHARS` | `36000` | 注入问答的背景总最大字符数 |
 | `QA_DEDUPE_S` | `90` | 同一问题去重时间窗（秒） |
 | `QA_ONLY_SPEAKERS` | 空 | 自动问答说话人白名单（逗号分隔，大小写不敏感子串匹配；留空=不限） |
 | `QA_IGNORE_SPEAKERS` | 空 | 自动问答说话人黑名单（填自己的 Teams 名字，防止自己演讲时误触发） |

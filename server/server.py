@@ -55,7 +55,7 @@ QA_ENABLED = os.getenv("QA_ENABLED", "true").strip().lower() not in ("0", "false
 QA_MODEL = os.getenv("QA_MODEL", "").strip() or TRANSLATE_MODEL
 QA_CONTEXT_FILE = os.getenv("QA_CONTEXT_FILE", "context.md").strip()
 QA_DEDUPE_S = float(os.getenv("QA_DEDUPE_S", "90"))
-QA_CONTEXT_MAX_CHARS = int(os.getenv("QA_CONTEXT_MAX_CHARS", "16000"))
+QA_CONTEXT_MAX_CHARS = int(os.getenv("QA_CONTEXT_MAX_CHARS", "36000"))
 
 
 def _parse_speaker_list(raw: str):
@@ -558,16 +558,28 @@ class QAAssistant:
         self.model = QA_MODEL
         self.client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=5.0)) if self.enabled else None
         self.course_context = ""
+        self.context_files = []
         if self.enabled and QA_CONTEXT_FILE:
-            path = Path(QA_CONTEXT_FILE)
-            if not path.is_absolute():
-                path = BASE_DIR / path
-            try:
-                if path.is_file():
-                    self.course_context = path.read_text(encoding="utf-8").strip()[:QA_CONTEXT_MAX_CHARS]
-                    print(f"[qa] 已加载课程背景: {path.name}（{len(self.course_context)} 字）")
-            except Exception as exc:
-                print("[qa] 读取课程背景失败:", exc)
+            raw_files = [f.strip() for f in re.split(r"[,，;；]+", QA_CONTEXT_FILE) if f.strip()]
+            chunks = []
+            for raw_name in raw_files:
+                path = Path(raw_name)
+                if not path.is_absolute():
+                    path = BASE_DIR / path
+                try:
+                    if path.is_file():
+                        content = path.read_text(encoding="utf-8").strip()
+                        if content:
+                            chunks.append(content)
+                            self.context_files.append(path.name)
+                except Exception as exc:
+                    print(f"[qa] 读取背景文件 {raw_name} 失败:", exc)
+            if chunks:
+                joined = "\n\n---\n\n".join(chunks)
+                if len(joined) > QA_CONTEXT_MAX_CHARS:
+                    print(f"[qa] 提示：背景总字数 {len(joined)} 超过上限 {QA_CONTEXT_MAX_CHARS}，已截断（可在 .env 调大 QA_CONTEXT_MAX_CHARS）")
+                self.course_context = joined[:QA_CONTEXT_MAX_CHARS]
+                print(f"[qa] 已加载背景文件: {', '.join(self.context_files)}（共 {len(self.course_context)} 字）")
 
         base_system = (
             "你是一位博学、善于讲解的课堂助教，正在实时协助学生回答老师/评委的提问。\n"
@@ -582,9 +594,10 @@ class QAAssistant:
             "A_EN: 自然口语化的英文参考答案（100 词以内，像学生在课堂/答辩中直接口头回答）\n"
             "Q_EN: （可选；仅当最新一句需要与上一句合并成完整英文问题时才输出这一行，否则省略）\n\n"
             "【回答要求】\n"
-            "1. 回答必须优先依据下方课程/项目背景中的事实（项目名称、需求编号、技术选型、数据、分工、已完成/未完成限制等），绝不编造背景里没有的数字或结论。\n"
-            "2. 项目展示/答辩场景下，用项目成员的第一人称口吻回答；不确定的地方明确说明是假设或未来工作。\n"
-            "3. 不要提及自己是 AI，不要输出规定标签以外的说明。"
+            "1. 回答必须优先依据下方课程/项目背景及演示文稿（PPT）中的事实（页码、数据、需求编号、技术选型、安全规则、测试数据、团队分工、Live Demo 步骤、已完成/未完成限制等），绝不编造背景里没有的数字或结论。\n"
+            "2. 如果老师/评委提到具体 PPT 页码（如 Slide 3 / Slide 12 / Slide 15）或某页图表/挑战/Demo 步骤，请结合对应页的内容精准作答。\n"
+            "3. 项目展示/答辩场景下，用项目成员的第一人称口吻回答；不确定的地方明确说明是假设或未来工作。\n"
+            "4. 不要提及自己是 AI，不要输出规定标签以外的说明。"
         )
         # 静态项目背景固定放在 system 消息末尾，保证自动与手动问答共用同一静态前缀以命中 Prompt Cache
         if self.course_context:
@@ -1120,6 +1133,8 @@ def health(request: web.Request):
         "qa": qa.enabled,
         "qa_only_speakers": QA_ONLY_SPEAKERS,
         "qa_ignore_speakers": QA_IGNORE_SPEAKERS,
+        "qa_context_files": qa.context_files,
+        "qa_context_chars": len(qa.course_context),
         "vad": _VAD_BACKEND,
     }
     return web.json_response(body, headers={"Access-Control-Allow-Origin": "*"})
@@ -1216,6 +1231,8 @@ async def main():
     print(f" 语音识别:   {stt.name} / {stt.model_name} / 源语言={STT_LANGUAGE or 'auto'}{lazy_note}")
     print(f" 翻译引擎:   {'DeepSeek ' + TRANSLATE_MODEL if translator.enabled else '未配置（只显示原文）'} -> {TARGET_LANG}")
     print(f" AI 问答:    {'开启（' + QA_MODEL + '，流式 + Prompt Cache 前置）' if qa.enabled else '关闭（需要 DEEPSEEK_API_KEY 且 QA_ENABLED=true）'}")
+    if qa.enabled and qa.context_files:
+        print(f" 知识库背景: {', '.join(qa.context_files)}（{len(qa.course_context)} 字）")
     if qa.enabled and (QA_ONLY_SPEAKERS or QA_IGNORE_SPEAKERS):
         only_s = ", ".join(QA_ONLY_SPEAKERS) if QA_ONLY_SPEAKERS else "全部"
         ign_s = ", ".join(QA_IGNORE_SPEAKERS) if QA_IGNORE_SPEAKERS else "无"
