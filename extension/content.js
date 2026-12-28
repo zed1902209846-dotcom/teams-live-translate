@@ -124,6 +124,14 @@
           margin-top: 2px;
           white-space: pre-wrap;
           word-break: break-word;
+          transition: opacity 0.15s ease;
+        }
+        .q-zh.pending {
+          font-size: 13px;
+          line-height: 1.4;
+          color: #94a3b8;
+          font-weight: 500;
+          margin-top: 3px;
         }
         .qa-answer {
           margin-top: 9px;
@@ -272,7 +280,12 @@
     });
     if (state.partial) {
       const wrap = el('div', 'seg partial');
-      wrap.appendChild(el('div', 'src', state.partial.text));
+      const partialLine = el('div', 'src');
+      if (state.partial.speaker) {
+        partialLine.appendChild(el('span', 'spk', state.partial.speaker + ' · '));
+      }
+      partialLine.appendChild(document.createTextNode(state.partial.text));
+      wrap.appendChild(partialLine);
       els.subs.appendChild(wrap);
     }
     els.subs.scrollTop = els.subs.scrollHeight;
@@ -300,7 +313,11 @@
     els.qa.appendChild(head);
 
     if (qa.question_en) els.qa.appendChild(el('div', 'q-en', qa.question_en));
-    if (qa.question_zh) els.qa.appendChild(el('div', 'q-zh', qa.question_zh));
+    if (qa.question_zh) {
+      els.qa.appendChild(el('div', 'q-zh', qa.question_zh));
+    } else {
+      els.qa.appendChild(el('div', 'q-zh pending', '问题翻译生成中…'));
+    }
 
     const ans = el('div', 'qa-answer');
     ans.appendChild(el('div', 'a-label', '参考答案（AI 生成，仅供参考）'));
@@ -380,7 +397,7 @@
       seen,
       scheduleScan() {
         window.clearTimeout(watcher.scanTimer);
-        watcher.scanTimer = window.setTimeout(scanCaptionNodes, 120);
+        watcher.scanTimer = window.setTimeout(scanCaptionNodes, 50);
       },
     };
     captionWatcher = watcher;
@@ -405,12 +422,22 @@
 
     function scheduleFinalize(node, state) {
       const now = Date.now();
-      const settle = /[.?!,;:，。？！；：]$/.test(state.text) ? 700 : 1300;
-      const remaining = Math.max(0, 5000 - (now - state.firstSeenAt));
+      // 更快定稿：句末标点 400ms，逗号/分号 550ms，其他 800ms；最长等待 2.5s 强制提交
+      let settle = 800;
+      if (/[.?!。？！]$/.test(state.text)) settle = 400;
+      else if (/[,;:，；：]$/.test(state.text)) settle = 550;
+      const remaining = Math.max(0, 2500 - (now - state.firstSeenAt));
       const delay = Math.min(settle, remaining);
       const token = {};
       state.token = token;
       state.timer = window.setTimeout(() => finalizeCaption(node, token), Math.max(0, delay));
+    }
+
+    function showPartialCaption(text, speaker) {
+      if (!els.subs) return;
+      if (state.partial && state.partial.text === text && state.partial.speaker === (speaker || '')) return;
+      state.partial = { text, speaker: speaker || '', fromCaptions: true };
+      renderSubs();
     }
 
     function finalizeCaption(node, token) {
@@ -446,6 +473,7 @@
 
       if (state && state.timer) window.clearTimeout(state.timer);
       const now = Date.now();
+      const fp = (speakerKey || '') + '|' + text.toLowerCase();
       const next = {
         text,
         speaker,
@@ -455,8 +483,16 @@
         firstSeenAt: state && !state.emittedFp ? state.firstSeenAt : now,
         emittedFp: '',
       };
+      // 开始前已存在于页面上的旧字幕：记下指纹，不显示也不发送（避免重复翻译历史字幕）
+      if (seen.has(fp) && now - seen.get(fp) < 120000) {
+        next.emittedFp = fp;
+        tracked.set(node, next);
+        return;
+      }
       tracked.set(node, next);
       clearWatcherHint();
+      // 英文原文实时预览：不等定稿就先把正在增长的句子显示在悬浮窗里
+      showPartialCaption(text, speaker);
       scheduleFinalize(node, next);
     }
 
@@ -464,6 +500,34 @@
       if (captionWatcher !== watcher) return;
       const nodes = document.querySelectorAll(CAPTION_SELECTOR);
       if (nodes.length > 0) clearWatcherHint();
+
+      // 先处理已离开 DOM 但还没定稿的字幕行
+      for (const [node, st] of tracked) {
+        if (!node.isConnected && !st.emittedFp && st.text && st.text.length >= 2) {
+          if (st.timer) window.clearTimeout(st.timer);
+          commitCaption(st);
+        }
+      }
+
+      // 找出当前正在增长/新出现的字幕行
+      let activeNode = null;
+      for (const node of nodes) {
+        const text = normalizeCaptionText(node.textContent);
+        if (!text) continue;
+        const prev = tracked.get(node);
+        if (!prev || prev.text !== text) activeNode = node;
+      }
+      // 出现了另一行字幕（换人/下一句开始）：上一行已经定型，立即提交，不再等 settle 计时器
+      if (activeNode) {
+        for (const [node, st] of tracked) {
+          if (node === activeNode || st.emittedFp || !st.text || st.text.length < 2) continue;
+          if (!node.isConnected || normalizeCaptionText(node.textContent) === st.text) {
+            if (st.timer) window.clearTimeout(st.timer);
+            commitCaption(st);
+          }
+        }
+      }
+
       for (const node of nodes) trackNode(node);
       const now = Date.now();
       if (seen.size > 60) {
@@ -514,6 +578,10 @@
     w.tracked.clear();
     w.seen.clear();
     if (w.hintText && els.hint && els.hint.textContent === w.hintText) setHint('');
+    if (state.partial) {
+      state.partial = null;
+      renderSubs();
+    }
   }
 
   chrome.runtime.onMessage.addListener((msg) => {
@@ -568,7 +636,10 @@
 
     if (msg.type === 'subtitle') {
       if (msg.final) {
-        state.partial = null;
+        // 抓取字幕模式可能同时在预览下一行，旧的定稿不要清掉新行的预览
+        if (!state.partial || !state.partial.fromCaptions || state.partial.text === msg.text) {
+          state.partial = null;
+        }
         state.finals.push({ id: msg.id, text: msg.text, speaker: msg.speaker || '', zh: msg.translation || '' });
         if (state.finals.length > MAX_FINALS) state.finals.shift();
       } else {
@@ -600,9 +671,16 @@
         renderQA();
       } else if (msg.event === 'answer') {
         if (state.qa && state.qa.id === msg.id) {
+          if (msg.question_en) state.qa.question_en = msg.question_en;
+          if (msg.question_zh) state.qa.question_zh = msg.question_zh;
           state.qa.answer_zh = msg.answer_zh || '';
           state.qa.answer_en = msg.answer_en || '';
           state.qa.pending = false;
+          renderQA();
+        }
+      } else if (msg.event === 'dismiss') {
+        if (state.qa && state.qa.id === msg.id) {
+          state.qa = null;
           renderQA();
         }
       }

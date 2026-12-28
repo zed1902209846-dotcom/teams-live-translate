@@ -211,7 +211,7 @@ class Translator:
     def __init__(self):
         self.enabled = bool(DEEPSEEK_API_KEY)
         self.target = TARGET_LANG
-        self.client = httpx.AsyncClient(timeout=30.0) if self.enabled else None
+        self.client = httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=5.0)) if self.enabled else None
         self.system_prompt = (
             f"你是专业的会议同声传译。把用户发来的会议发言翻译成{self.target}，"
             "保持口语自然、简洁、准确。只输出译文，不要解释，不要加引号或前缀。"
@@ -237,6 +237,7 @@ class Translator:
                         {"role": "user", "content": text},
                     ],
                     "temperature": 0.3,
+                    "max_tokens": 300,
                     "stream": False,
                 },
             )
@@ -247,8 +248,95 @@ class Translator:
             print("[translate] DeepSeek 请求失败:", exc)
             return ""
 
+    async def translate_stream(self, text: str):
+        """流式翻译：按增量 yield 累计译文，让悬浮窗更早显示译文。失败时回退普通请求。"""
+        if not self.enabled or not text.strip():
+            return
+        headers = {
+            "Authorization": f"Bearer {DEEPSEEK_API_KEY}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": TRANSLATE_MODEL,
+            "messages": [
+                {"role": "system", "content": self.system_prompt},
+                {"role": "user", "content": text},
+            ],
+            "temperature": 0.3,
+            "max_tokens": 300,
+            "stream": True,
+        }
+        accumulated = ""
+        try:
+            async with self.client.stream("POST", f"{DEEPSEEK_BASE_URL}/chat/completions", headers=headers, json=payload) as resp:
+                resp.raise_for_status()
+                async for line in resp.aiter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        obj = json.loads(data)
+                    except Exception:
+                        continue
+                    choices = obj.get("choices") or []
+                    if not choices:
+                        continue
+                    piece = (choices[0].get("delta") or {}).get("content")
+                    if piece:
+                        accumulated += piece
+                        yield accumulated
+        except Exception as exc:
+            print("[translate] 流式请求失败，回退普通请求:", exc)
+            if accumulated:
+                yield accumulated
+                return
+            fallback = await self.translate(text)
+            if fallback:
+                yield fallback
+            return
+        if not accumulated:
+            fallback = await self.translate(text)
+            if fallback:
+                yield fallback
+
 
 # ---------- AI 问答 ----------
+QUESTION_STARTERS = re.compile(
+    r"^(?:(?:so|and|but|ok|okay|now|well|then|also|next|quick(?:ly)?|first(?:ly)?|second(?:ly)?|finally)\s*[,，:]?\s*)*"
+    r"(?:what|why|how|when|where|who|whom|whose|which|do|does|did|can|could|would|should|is|are|am|was|were|"
+    r"have|has|had|will|may|might|explain|describe|define|compare|contrast|discuss|tell\s+(?:me|us)|"
+    r"walk\s+(?:me|us)\s+through|give\s+(?:me|us)\s+an?\s+example|talk\s+(?:me|us)\s+through|"
+    r"i\s*(?:'m|am)?\s*(?:curious|wondering)|i\s+wonder|we\s*(?:'re|are)?\s*(?:curious|wondering))\b",
+    re.IGNORECASE,
+)
+NOISE_QUESTION_RE = re.compile(
+    r"^(?:can\s+you\s+hear\s+me|can\s+you\s+see\s+me|are\s+you\s+there|everyone\s+(?:with\s+me|okay|good)|"
+    r"all\s+good|alright|right|okay|ok|yes|no|yeah|yep|nope|hmm+|uh+|um+|so\s+yeah|"
+    r"does\s+that\s+make\s+sense|is\s+that\s+clear|make\s+sense|any\s+questions(?:\s+so\s+far)?|"
+    r"any\s+other\s+questions|got\s+it|you\s+get\s+it|am\s+i\s+audible|can\s+everyone\s+hear\s+me|"
+    r"thank\s+you|thanks)\s*[?.!！？。]*$",
+    re.IGNORECASE,
+)
+
+
+def looks_like_question(text: str) -> bool:
+    """本地快速初筛：明显不是问句的句子直接跳过 LLM，降低延迟与成本。"""
+    t = " ".join(str(text or "").split()).strip()
+    if len(t) < 3:
+        return False
+    for sent in re.split(r"(?<=[?.!])\s+", t):
+        s = sent.strip()
+        if len(s) < 3:
+            continue
+        if NOISE_QUESTION_RE.match(s):
+            continue
+        if "?" in s:
+            return True
+        if QUESTION_STARTERS.match(s):
+            return True
+    return False
 def _parse_json_object(content: str):
     """从模型输出里提取 JSON 对象（容忍 ```json 代码块或前后多余文字）。"""
     if not content:
@@ -271,7 +359,7 @@ def _parse_json_object(content: str):
 
 
 class QAAssistant:
-    """检测老师提问，并生成中英文参考答案。"""
+    """单次调用完成：判定提问 + 问题翻译 + 中英文参考答案。"""
 
     def __init__(self):
         self.enabled = bool(DEEPSEEK_API_KEY) and QA_ENABLED
@@ -288,30 +376,25 @@ class QAAssistant:
                     print(f"[qa] 已加载课程背景: {path.name}（{len(self.course_context)} 字）")
             except Exception as exc:
                 print("[qa] 读取课程背景失败:", exc)
-        self.detect_system = (
-            "你是一堂英文授课课堂的实时提问检测器。你会收到最近几句课堂发言记录和最新的一句。"
-            "判断最新一句是不是老师向学生提出的、需要回答或思考的问题。"
-            "只输出 JSON：{\"is_question\": true/false, \"question_en\": \"完整问题的英文原文\", \"question_zh\": \"问题的中文翻译\"}。\n"
-            "规则：\n"
-            "1. 只有最新一句是真正的提问、请学生回答/解释/思考/举例时才返回 true；只是继续讲解或陈述时返回 false。\n"
-            "2. 设备确认、口头禅或确认听懂了的话不算提问，例如 Can you hear me? / Right? / Okay? / Does that make sense? / Any questions so far?\n"
-            "3. 如果最新一句是在补充或延续前面的问题，把完整问题合并到 question_en。\n"
-            "4. 老师自问自答、设问也算提问。\n"
-            "5. 只判断最新一句；如果它只是把刚才已提过的问题换种说法重复，也返回 false。\n"
-            "6. 在项目展示/答辩场景下，评委或老师针对项目提出的问题（例如 Why did you choose Flutter? What are the limitations? How do you handle concurrent reservations?）也算提问。\n"
-            "7. 不是提问时，question_en 和 question_zh 填空字符串。"
-        )
-        self.answer_system = (
-            "你是一位博学、善于讲解的课堂助教。老师刚刚提出了一个问题，"
-            "请根据最近课堂上下文（以及可选的课程背景）给出准确、简洁、可以直接口头说出来的参考答案。"
-            "只输出 JSON：{\"answer_zh\": \"中文参考答案\", \"answer_en\": \"自然口语化的英文参考答案\"}。\n"
+        self.respond_system = (
+            "你是一位博学、善于讲解的课堂助教，正在协助学生回答老师/评委的提问。"
+            "你会收到最近几句课堂发言、最新一句，以及可选的课程/项目背景。\n"
+            "请先判断最新一句是不是老师提出的、真正需要回答或思考的问题（设备确认/口头禅不算，如 Can you hear me? / Right? / Okay? / Does that make sense? / Any questions?；老师自问自答、设问、以及答辩时评委针对项目的提问都算）。\n"
+            "只输出 JSON，字段如下：\n"
+            "{\n"
+            "  \"is_question\": true/false,\n"
+            "  \"question_en\": \"完整问题的英文原文（若最新一句只是延续/补充上一句的问题，把完整问题合并进来；否则照抄最新一句）\",\n"
+            "  \"question_zh\": \"问题的中文翻译\",\n"
+            "  \"answer_zh\": \"中文参考答案\",\n"
+            "  \"answer_en\": \"自然口语化的英文参考答案\"\n"
+            "}\n"
             "要求：\n"
-            "1. answer_zh 用简体中文，控制在 150 字以内；如果是分点回答，可用 1. 2. 3.\n"
-            "2. answer_en 控制在 100 词以内，像学生或助教在课堂上直接回答那样自然。\n"
-            "3. 如果问题涉及概念解释，先给一句话结论再给关键理由或例子；涉及计算请给出关键步骤或结果。\n"
-            "4. 如果提供了课程/项目背景信息，回答必须优先依据背景中的事实（项目名称、需求编号、技术选型、数据、团队分工、已完成/未完成事项等），不要编造背景里没有的具体数字或结论。\n"
-            "5. 项目展示/答辩场景下，用项目成员的口吻回答评委或老师关于本项目的问题；不确定的地方要说明是假设或未来工作。\n"
-            "6. 不确定时给出有依据的合理推测并说明假设，不要编造事实。\n"
+            "1. 不是提问时：is_question=false，其余字段填空字符串。\n"
+            "2. answer_zh 用简体中文，控制在 150 字以内；分点回答可用 1. 2. 3.\n"
+            "3. answer_en 控制在 100 词以内，像学生/助教在课堂上直接回答那样自然。\n"
+            "4. 概念解释先给一句话结论再给关键理由或例子；计算题给出关键步骤或结果。\n"
+            "5. 如果提供了课程/项目背景信息，回答必须优先依据背景中的事实（项目名称、需求编号、技术选型、数据、团队分工、已完成/未完成事项等），不要编造背景里没有的具体数字或结论。\n"
+            "6. 项目展示/答辩场景下，用项目成员的口吻回答评委或老师关于本项目的问题；不确定的地方说明是假设或未来工作。\n"
             "7. 不要提及自己是 AI，不要输出 JSON 以外的内容。"
         )
 
@@ -342,24 +425,15 @@ class QAAssistant:
             print("[qa] DeepSeek 请求失败:", exc)
             return None
 
-    async def detect(self, context_lines, latest: str):
+    async def respond(self, context_lines, latest: str):
         if not self.enabled:
             return None
-        context = "\n".join(f"- {line}" for line in context_lines)
-        user = f"最近的课堂发言：\n{context}\n\n最新一句：{latest}"
-        return await self._chat_json(self.detect_system, user, max_tokens=300, temperature=0.2)
-
-    async def answer(self, context_lines, question_en: str, question_zh: str):
-        if not self.enabled:
-            return None
-        parts = ["最近课堂上下文："]
+        parts = ["最近课堂发言："]
         parts += [f"- {line}" for line in context_lines]
-        parts.append(f"\n老师的问题（英文）：{question_en}")
-        if question_zh:
-            parts.append(f"老师的问题（中文）：{question_zh}")
+        parts.append(f"\n最新一句：{latest}")
         if self.course_context:
-            parts.append(f"\n课程/背景信息：\n{self.course_context}")
-        return await self._chat_json(self.answer_system, "\n".join(parts), max_tokens=800, temperature=0.4)
+            parts.append(f"\n课程/项目背景信息：\n{self.course_context}")
+        return await self._chat_json(self.respond_system, "\n".join(parts), max_tokens=800, temperature=0.3)
 
 
 # ---------- 连接会话 ----------
@@ -471,9 +545,26 @@ class Session:
             self.qa_queue.put_nowait((list(self.history), text))
 
     async def translate_and_emit(self, sid: int, text: str):
-        translation = await self.translator.translate(text)
-        if translation:
-            await self.send({"type": "translation", "id": sid, "translation": translation})
+        accumulated = ""
+        last_sent = 0.0
+        try:
+            async for chunk in self.translator.translate_stream(text):
+                accumulated = chunk
+                now = time.monotonic()
+                if now - last_sent >= 0.08:
+                    last_sent = now
+                    await self.send(
+                        {"type": "translation", "id": sid, "translation": accumulated, "partial": True}
+                    )
+        except Exception as exc:
+            print("[translate] 流式输出异常:", exc)
+        if accumulated:
+            await self.send({"type": "translation", "id": sid, "translation": accumulated, "partial": False})
+        elif self.translator.enabled:
+            # 流式完全没产出时的兜底
+            translation = await self.translator.translate(text)
+            if translation:
+                await self.send({"type": "translation", "id": sid, "translation": translation, "partial": False})
 
     async def qa_worker(self):
         while True:
@@ -486,14 +577,10 @@ class Session:
                 print("[qa] 处理失败:", exc)
 
     async def handle_qa(self, context, latest: str):
-        detected = await self.qa.detect(context, latest)
-        if not detected or not detected.get("is_question"):
+        # 1) 本地启发式快速过滤：陈述句/口头禅直接跳过，不调用 LLM
+        if not looks_like_question(latest):
             return
-        q_en = str(detected.get("question_en") or latest).strip()
-        q_zh = str(detected.get("question_zh") or "").strip()
-        if len(q_en) < 3:
-            return
-        norm = re.sub(r"[^a-z0-9]+", "", q_en.lower())
+        norm = re.sub(r"[^a-z0-9]+", "", latest.lower())
         now = time.monotonic()
         if self.last_question_norm and now - self.last_question_ts < QA_DEDUPE_S:
             ratio = difflib.SequenceMatcher(None, norm, self.last_question_norm).ratio()
@@ -504,29 +591,40 @@ class Session:
 
         qid = self.next_qa_id
         self.next_qa_id += 1
-        print(f"[{time.strftime('%H:%M:%S')}] [提问] {q_en}", flush=True)
+        q_en_initial = latest.strip()
+        # 2) 立即弹出问题卡片（英文原文），中文翻译和答案稍后由同一次 LLM 调用补齐
+        print(f"[{time.strftime('%H:%M:%S')}] [提问候选] {q_en_initial}", flush=True)
         await self.send(
             {
                 "type": "qa",
                 "event": "question",
                 "id": qid,
-                "question_en": q_en,
-                "question_zh": q_zh,
+                "question_en": q_en_initial,
+                "question_zh": "",
             }
         )
-        ans = await self.qa.answer(context, q_en, q_zh)
-        if not ans:
+        res = await self.qa.respond(context, latest)
+        if not res or not res.get("is_question"):
+            # 误报：撤销卡片并回滚去重标记
+            if self.last_question_norm == norm:
+                self.last_question_norm = ""
+            await self.send({"type": "qa", "event": "dismiss", "id": qid})
             return
-        answer_zh = str(ans.get("answer_zh") or "").strip()
-        answer_en = str(ans.get("answer_en") or "").strip()
-        if not answer_zh and not answer_en:
+        q_en = str(res.get("question_en") or "").strip() or q_en_initial
+        q_zh = str(res.get("question_zh") or "").strip()
+        answer_zh = str(res.get("answer_zh") or "").strip()
+        answer_en = str(res.get("answer_en") or "").strip()
+        if not (q_zh or answer_zh or answer_en):
+            await self.send({"type": "qa", "event": "dismiss", "id": qid})
             return
-        print(f"[{time.strftime('%H:%M:%S')}] [答案] {(answer_zh or answer_en)[:60]}", flush=True)
+        print(f"[{time.strftime('%H:%M:%S')}] [答案] {(answer_zh or answer_en or q_zh)[:60]}", flush=True)
         await self.send(
             {
                 "type": "qa",
                 "event": "answer",
                 "id": qid,
+                "question_en": q_en,
+                "question_zh": q_zh,
                 "answer_zh": answer_zh,
                 "answer_en": answer_en,
             }
