@@ -4,6 +4,7 @@ let captureCtx = null;
 let playbackCtx = null;
 let workletNode = null;
 let currentTabId = null;
+let qaAutoEnabled = true;
 
 function notifyTab(payload) {
   if (!currentTabId) return;
@@ -32,7 +33,7 @@ function handleServerMessage(data) {
         message: '未配置 DeepSeek Key：只显示英文原文，中文译文需在 server/.env 中填写 DEEPSEEK_API_KEY。',
       });
     }
-  } else if (data.type === 'subtitle' || data.type === 'translation') {
+  } else if (data.type === 'subtitle' || data.type === 'translation' || data.type === 'qa') {
     notifyTab(data);
   }
 }
@@ -119,6 +120,13 @@ async function startInternal({ streamId, wsUrl }) {
   wsSocket = ws;
 
   ws.onopen = () => {
+    if (!qaAutoEnabled) {
+      try {
+        ws.send(JSON.stringify({ type: 'qa_toggle', enabled: false }));
+      } catch (e) {
+        /* ignore */
+      }
+    }
     setStatus('running');
   };
   ws.onmessage = (ev) => {
@@ -168,6 +176,37 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       })
       .catch((e) => sendResponse({ ok: false, error: String(e) }));
     return true;
+  }
+
+  if (msg.type === 'QA_TOGGLE') {
+    qaAutoEnabled = !!msg.enabled;
+    if (wsSocket && wsSocket.readyState === WebSocket.OPEN) {
+      try {
+        wsSocket.send(JSON.stringify({ type: 'qa_toggle', enabled: qaAutoEnabled }));
+      } catch (e) {
+        /* ignore */
+      }
+    }
+    sendResponse({ ok: true });
+    return;
+  }
+
+  if (msg.type === 'MANUAL_QA') {
+    if (wsSocket && wsSocket.readyState === WebSocket.OPEN) {
+      try {
+        wsSocket.send(
+          JSON.stringify({
+            type: 'manual_qa',
+            text: String(msg.text || ''),
+            speaker: String(msg.speaker || ''),
+          })
+        );
+      } catch (e) {
+        /* ignore */
+      }
+    }
+    sendResponse({ ok: true });
+    return;
   }
 
   if (msg.type === 'GET_STATE') {

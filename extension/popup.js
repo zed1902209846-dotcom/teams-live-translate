@@ -58,7 +58,18 @@ function setServerUI(ok, data) {
     els.serverText.textContent = '本地服务已连接';
     const enabled = data.translate ? 'DeepSeek 翻译已配置' : '未配置 DeepSeek Key（只显示英文）';
     const stt = data.stt === 'cloud' ? `云端 STT (${data.model || ''})` : `本地 Whisper (${data.model || ''})`;
-    const qaText = data.qa ? 'AI 问答开启' : 'AI 问答关闭';
+    let filterText = '';
+    if (data.qa) {
+      const fparts = [];
+      if (Array.isArray(data.qa_only_speakers) && data.qa_only_speakers.length) {
+        fparts.push('仅:' + data.qa_only_speakers.join('/'));
+      }
+      if (Array.isArray(data.qa_ignore_speakers) && data.qa_ignore_speakers.length) {
+        fparts.push('忽略:' + data.qa_ignore_speakers.join('/'));
+      }
+      if (fparts.length) filterText = '（' + fparts.join('，') + '）';
+    }
+    const qaText = data.qa ? `AI 问答开启${filterText}` : 'AI 问答关闭';
     els.route.textContent = `${stt} · ${data.source || 'auto'} → ${data.target || '中文'} · ${enabled} · ${qaText}`;
   } else {
     els.serverText.textContent = '本地服务未启动';

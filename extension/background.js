@@ -9,6 +9,29 @@ let caption = {
   queue: [],
   pingTimer: null,
 };
+let qaAutoEnabled = true;
+
+function sendToOffscreen(payload) {
+  chrome.runtime.sendMessage({ target: 'offscreen', ...payload }).catch(() => {});
+}
+
+function sendCaptionPayload(obj) {
+  const payload = JSON.stringify(obj);
+  if (caption.ws && caption.ws.readyState === WebSocket.OPEN) {
+    try {
+      caption.ws.send(payload);
+      return true;
+    } catch (e) {
+      if (caption.queue.length < 100) caption.queue.push(payload);
+      return true;
+    }
+  }
+  if (caption.running && caption.queue.length < 100) {
+    caption.queue.push(payload);
+    return true;
+  }
+  return false;
+}
 
 function sendToContent(tabId, payload) {
   if (!tabId) return;
@@ -44,6 +67,13 @@ function openCaptionWs(wsUrl) {
 
   ws.onopen = () => {
     if (caption.ws !== ws) return;
+    if (!qaAutoEnabled) {
+      try {
+        ws.send(JSON.stringify({ type: 'qa_toggle', enabled: false }));
+      } catch (e) {
+        /* ignore */
+      }
+    }
     const queued = caption.queue.splice(0);
     queued.forEach((payload) => {
       try {
@@ -75,7 +105,17 @@ function openCaptionWs(wsUrl) {
       return;
     }
     if (!data || !data.type) return;
-    if (data.type === 'ready' || data.type === 'pong') return;
+    if (data.type === 'pong') return;
+    if (data.type === 'ready') {
+      if (!data.translate) {
+        sendToContent(caption.tabId, {
+          type: 'status',
+          status: 'running',
+          message: '未配置 DeepSeek Key：只显示英文原文，中文译文与 AI 问答需在 server/.env 中填写 DEEPSEEK_API_KEY。',
+        });
+      }
+      return;
+    }
     if (data.type === 'subtitle' || data.type === 'translation' || data.type === 'qa') {
       sendToContent(caption.tabId, data);
     }
@@ -204,11 +244,34 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return;
     }
 
+    if (msg.type === 'qa-toggle') {
+      qaAutoEnabled = !!msg.enabled;
+      if (!sendCaptionPayload({ type: 'qa_toggle', enabled: qaAutoEnabled })) {
+        sendToOffscreen({ type: 'QA_TOGGLE', enabled: qaAutoEnabled });
+      }
+      sendResponse({ ok: true, enabled: qaAutoEnabled });
+      return;
+    }
+
+    if (msg.type === 'manual-qa') {
+      const payload = {
+        type: 'manual_qa',
+        text: String(msg.text || ''),
+        speaker: String(msg.speaker || ''),
+      };
+      if (!sendCaptionPayload(payload)) {
+        sendToOffscreen({ type: 'MANUAL_QA', text: payload.text, speaker: payload.speaker });
+      }
+      sendResponse({ ok: true });
+      return;
+    }
+
     if (msg.type === 'capture-state') {
       sendResponse({
         running: caption.running,
         mode: caption.running ? 'captions' : null,
         tabId: caption.tabId,
+        qaAutoEnabled,
       });
       return;
     }

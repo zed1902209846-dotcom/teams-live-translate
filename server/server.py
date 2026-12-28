@@ -56,6 +56,15 @@ QA_MODEL = os.getenv("QA_MODEL", "").strip() or TRANSLATE_MODEL
 QA_CONTEXT_FILE = os.getenv("QA_CONTEXT_FILE", "context.md").strip()
 QA_DEDUPE_S = float(os.getenv("QA_DEDUPE_S", "90"))
 QA_CONTEXT_MAX_CHARS = int(os.getenv("QA_CONTEXT_MAX_CHARS", "16000"))
+
+
+def _parse_speaker_list(raw: str):
+    return [s.strip().lower() for s in re.split(r"[,，;；]+", raw or "") if s.strip()]
+
+
+# 说话人过滤（逗号分隔，不区分大小写子串匹配；仅影响自动问答，不影响手动点击提问）
+QA_ONLY_SPEAKERS = _parse_speaker_list(os.getenv("QA_ONLY_SPEAKERS", ""))
+QA_IGNORE_SPEAKERS = _parse_speaker_list(os.getenv("QA_IGNORE_SPEAKERS", ""))
 # 抓取 Teams 字幕模式下，同一句字幕在多少秒内不重复处理
 CAPTION_DEDUPE_S = float(os.getenv("CAPTION_DEDUPE_S", "25"))
 
@@ -304,41 +313,87 @@ class Translator:
 
 # ---------- AI 问答 ----------
 QUESTION_STARTERS = re.compile(
-    r"^(?:(?:so|and|but|ok|okay|now|well|then|also|next|quick(?:ly)?|first(?:ly)?|second(?:ly)?|finally)\s*[,，:]?\s*)*"
+    r"^(?:(?:so|and|but|ok|okay|now|well|then|also|next|actually|basically|quick(?:ly)?|first(?:ly)?|second(?:ly)?|third(?:ly)?|finally|just)\s*[,，:]?\s*)*"
     r"(?:what|why|how|when|where|who|whom|whose|which|do|does|did|can|could|would|should|is|are|am|was|were|"
-    r"have|has|had|will|may|might|explain|describe|define|compare|contrast|discuss|tell\s+(?:me|us)|"
-    r"walk\s+(?:me|us)\s+through|give\s+(?:me|us)\s+an?\s+example|talk\s+(?:me|us)\s+through|"
+    r"have|has|had|will|may|might|explain|describe|define|compare|contrast|discuss|elaborate|clarify|justify|"
+    r"show\s+(?:me|us)|demonstrate|tell\s+(?:me|us)|walk\s+(?:me|us)\s+through|give\s+(?:me|us)\s+an?\s+example|"
+    r"talk\s+(?:me|us)\s+through|mind\s+(?:explaining|telling|sharing)|any\s+(?:reason|thoughts|ideas|plan|plans|difference)|"
+    r"what\s+(?:about|if)|how\s+about|speaking\s+of|regarding|about\s+(?:the|your)|in\s+terms\s+of|"
+    r"let(?:'s|\s+us)\s+(?:talk|hear)\s+about|i(?:'d|\s+would)\s+like\s+to\s+(?:know|ask|hear)|"
     r"i\s*(?:'m|am)?\s*(?:curious|wondering)|i\s+wonder|we\s*(?:'re|are)?\s*(?:curious|wondering))\b",
     re.IGNORECASE,
 )
+# 句中常见提问/追问信号（解决“先铺垫再提问”且 Teams 自动字幕漏打问号的情况）
+QUESTION_INLINE = re.compile(
+    r"(?:[,;:]\s*(?:why|how|what|when|where|who|which)\b|"
+    r"\b(?:could\s+you|can\s+you|would\s+you|do\s+you|did\s+you|have\s+you|are\s+you|"
+    r"tell\s+(?:me|us)|walk\s+(?:me|us)\s+through|explain\s+(?:how|why|what|the|your)|"
+    r"elaborate\s+on|clarify|justify|any\s+reason|what\s+about|how\s+about|what\s+if|"
+    r"i\s*(?:'m|am)?\s*curious|i\s+wonder|i(?:'d|\s+would)\s+like\s+to\s+(?:know|ask))\b|"
+    r"\b(?:is\s+that\s+(?:right|correct|true)|right|correct)\s*\??$)",
+    re.IGNORECASE,
+)
+# 白名单老师发言时放宽命中的常见答辩追问关键词
+TEACHER_PROBE_RE = re.compile(
+    r"\b(?:limitation|limitations|future\s+work|testing|tested|verify|verified|security|privacy|pdpa|"
+    r"database|firestore|firebase|supabase|flutter|react\s+native|architecture|mvvm|transaction|"
+    r"concurrent|concurrency|oversell|scalability|cost|spark|blaze|android|ios|qr|pickup|"
+    r"contribution|role|gap|compare|comparison|difference|why|how|what|explain|clarify|concern|issue|risk)\b",
+    re.IGNORECASE,
+)
 NOISE_QUESTION_RE = re.compile(
-    r"^(?:can\s+you\s+hear\s+me|can\s+you\s+see\s+me|are\s+you\s+there|everyone\s+(?:with\s+me|okay|good)|"
+    r"^(?:can\s+(?:you|everyone|anybody|anyone)\s+(?:hear|see)\s+(?:me|us|my\s+screen|the\s+screen|my\s+slides?|the\s+slides?)|"
+    r"is\s+(?:my|the)\s+(?:screen|slide|slides|audio|mic)\s+(?:visible|working|clear|on)|"
+    r"are\s+you\s+there|everyone\s+(?:with\s+me|okay|good)|"
     r"all\s+good|alright|right|okay|ok|yes|no|yeah|yep|nope|hmm+|uh+|um+|so\s+yeah|"
     r"does\s+that\s+make\s+sense|is\s+that\s+clear|make\s+sense|any\s+questions(?:\s+so\s+far)?|"
-    r"any\s+other\s+questions|got\s+it|you\s+get\s+it|am\s+i\s+audible|can\s+everyone\s+hear\s+me|"
-    r"thank\s+you|thanks)\s*[?.!！？。]*$",
+    r"any\s+other\s+questions|got\s+it|you\s+get\s+it|am\s+i\s+audible|"
+    r"thank\s+you(?:\s+(?:so|very)\s+much)?|thanks(?:\s+a\s+lot)?|good\s+(?:morning|afternoon|evening)|hello|hi\s+everyone)\s*[?.!！？。]*$",
     re.IGNORECASE,
 )
 
 
-def looks_like_question(text: str) -> bool:
+def speaker_allows_auto_qa(speaker: str):
+    """返回 (是否允许自动问答, 是否命中优先老师白名单)。"""
+    spk = " ".join(str(speaker or "").split()).strip().lower()
+    if not spk:
+        # 音频模式或字幕未能解析出说话人时不误拦
+        return True, False
+    for ignored in QA_IGNORE_SPEAKERS:
+        if ignored in spk:
+            return False, False
+    if QA_ONLY_SPEAKERS:
+        for allowed in QA_ONLY_SPEAKERS:
+            if allowed in spk:
+                return True, True
+        return False, False
+    return True, False
+
+
+def looks_like_question(text: str, relaxed: bool = False) -> bool:
     """本地快速初筛：明显不是问句的句子直接跳过 LLM，降低延迟与成本。"""
     t = " ".join(str(text or "").split()).strip()
     if len(t) < 3:
         return False
+    if NOISE_QUESTION_RE.match(t):
+        return False
     for sent in re.split(r"(?<=[?.!])\s+", t):
         s = sent.strip()
-        if len(s) < 3:
-            continue
-        if NOISE_QUESTION_RE.match(s):
+        if len(s) < 3 or NOISE_QUESTION_RE.match(s):
             continue
         if "?" in s:
             return True
         if QUESTION_STARTERS.match(s):
             return True
+        if QUESTION_INLINE.search(s):
+            return True
+    if relaxed and len(t.split()) >= 5 and TEACHER_PROBE_RE.search(t):
+        return True
     return False
+
+
 def _parse_json_object(content: str):
-    """从模型输出里提取 JSON 对象（容忍 ```json 代码块或前后多余文字）。"""
+    """从模型输出里提取 JSON 对象（兜底用）。"""
     if not content:
         return None
     text = content.strip()
@@ -358,13 +413,150 @@ def _parse_json_object(content: str):
     return None
 
 
+_QA_TAG_RE = re.compile(
+    r"^\s*(?:[-•*]\s*)?(?:\*{1,2})?(IS_QUESTION|Q_EN|Q_ZH|A_ZH|A_EN)(?:\*{1,2})?\s*[:：]\s*(?:\*{1,2})?(.*)$",
+    re.IGNORECASE,
+)
+_QA_TAG_NAMES = ("IS_QUESTION", "Q_EN", "Q_ZH", "A_ZH", "A_EN")
+
+
+def _looks_like_partial_tag(line: str) -> bool:
+    """判断尚未换行的行首是否可能是标签名片段（如 'A_E'），避免闪烁暴露标签。"""
+    cleaned = line.lstrip(" \t*-•").upper()
+    if not cleaned:
+        return True
+    if len(cleaned) > 16:
+        return False
+    cleaned_no_star = cleaned.replace("*", "")
+    for name in _QA_TAG_NAMES:
+        if name.startswith(cleaned_no_star) or (cleaned_no_star.startswith(name) and len(cleaned_no_star) <= len(name) + 2):
+            return True
+    return False
+
+
+class QAStreamParser:
+    """增量解析流式分段文本：IS_QUESTION / Q_ZH / A_ZH / A_EN / Q_EN。"""
+
+    def __init__(self, force_yes: bool = False):
+        self.force_yes = force_yes
+        self.completed_lines = []
+        self.cur_line = ""
+        self.raw = ""
+
+    def feed(self, chunk: str):
+        if not chunk:
+            return self.snapshot(final=False)
+        self.raw += chunk
+        combined = self.cur_line + chunk
+        parts = combined.split("\n")
+        if len(parts) > 1:
+            self.completed_lines.extend(parts[:-1])
+            self.cur_line = parts[-1]
+        else:
+            self.cur_line = combined
+        return self.snapshot(final=False)
+
+    def finish(self):
+        snap = self.snapshot(final=True)
+        # 极端兜底：如果模型无视指令输出了 JSON，尝试 JSON 解析
+        if (
+            snap["status"] == "unknown"
+            and not (snap["question_zh"] or snap["answer_zh"] or snap["answer_en"])
+            and "{" in self.raw
+        ):
+            obj = _parse_json_object(self.raw)
+            if isinstance(obj, dict):
+                is_q = obj.get("is_question")
+                if self.force_yes or is_q is True or str(is_q).lower() in ("true", "yes"):
+                    snap["status"] = "yes"
+                elif is_q is False or str(is_q).lower() in ("false", "no"):
+                    snap["status"] = "no"
+                snap["question_en"] = str(obj.get("question_en") or "").strip()
+                snap["question_zh"] = str(obj.get("question_zh") or "").strip()
+                snap["answer_zh"] = str(obj.get("answer_zh") or "").strip()
+                snap["answer_en"] = str(obj.get("answer_en") or "").strip()
+        if self.force_yes and snap["status"] == "unknown":
+            snap["status"] = "yes"
+        return snap
+
+    def snapshot(self, final: bool = False):
+        status = "yes" if self.force_yes else "unknown"
+        fields = {"Q_EN": [], "Q_ZH": [], "A_ZH": [], "A_EN": []}
+        section = None
+
+        lines = list(self.completed_lines)
+        tail = self.cur_line
+        if final and tail:
+            lines.append(tail)
+            tail = ""
+
+        for raw_line in lines:
+            stripped = raw_line.strip()
+            if stripped.startswith("```"):
+                continue
+            m = _QA_TAG_RE.match(raw_line)
+            if m:
+                tag = m.group(1).upper()
+                val = m.group(2).strip()
+                if val.endswith("**") and not val.startswith("**"):
+                    val = val[:-2].strip()
+                if tag == "IS_QUESTION":
+                    section = None
+                    if not self.force_yes:
+                        low = val.lower()
+                        if low.startswith(("no", "false", "否")):
+                            status = "no"
+                        elif low.startswith(("yes", "true", "是")):
+                            status = "yes"
+                else:
+                    if status == "unknown":
+                        status = "yes"
+                    section = tag
+                    if val:
+                        fields[section].append(val)
+            elif section is not None:
+                if stripped or fields[section]:
+                    fields[section].append(raw_line.rstrip())
+
+        # 处理尚未换行的末尾片段，实现真正的逐词流式更新
+        if tail and not tail.strip().startswith("```"):
+            m = _QA_TAG_RE.match(tail)
+            if m:
+                tag = m.group(1).upper()
+                val = m.group(2).lstrip()
+                if tag == "IS_QUESTION":
+                    if not self.force_yes:
+                        low = val.strip().lower()
+                        if low in ("no", "false", "否") or low.startswith(("no ", "no.", "false ")):
+                            status = "no"
+                        elif low in ("yes", "true", "是") or low.startswith(("yes ", "yes.", "true ")):
+                            status = "yes"
+                else:
+                    if status == "unknown":
+                        status = "yes"
+                    if val:
+                        fields[tag].append(val)
+            elif section is not None and not _looks_like_partial_tag(tail):
+                fields[section].append(tail)
+
+        return {
+            "status": status,
+            "question_en": "\n".join(fields["Q_EN"]).strip(),
+            "question_zh": "\n".join(fields["Q_ZH"]).strip(),
+            "answer_zh": "\n".join(fields["A_ZH"]).strip(),
+            "answer_en": "\n".join(fields["A_EN"]).strip(),
+        }
+
+
 class QAAssistant:
-    """单次调用完成：判定提问 + 问题翻译 + 中英文参考答案。"""
+    """单次流式调用完成：判定提问 + 问题翻译 + 中英文参考答案。
+    静态课程/项目背景前置在 system 消息中，最大化命中 DeepSeek 自动前缀缓存（Prompt Caching）。
+    """
 
     def __init__(self):
         self.enabled = bool(DEEPSEEK_API_KEY) and QA_ENABLED
         self.model = QA_MODEL
-        self.client = httpx.AsyncClient(timeout=60.0) if self.enabled else None
+        self.client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=5.0)) if self.enabled else None
         self.course_context = ""
         if self.enabled and QA_CONTEXT_FILE:
             path = Path(QA_CONTEXT_FILE)
@@ -376,29 +568,45 @@ class QAAssistant:
                     print(f"[qa] 已加载课程背景: {path.name}（{len(self.course_context)} 字）")
             except Exception as exc:
                 print("[qa] 读取课程背景失败:", exc)
-        self.respond_system = (
-            "你是一位博学、善于讲解的课堂助教，正在协助学生回答老师/评委的提问。"
-            "你会收到最近几句课堂发言、最新一句，以及可选的课程/项目背景。\n"
-            "请先判断最新一句是不是老师提出的、真正需要回答或思考的问题（设备确认/口头禅不算，如 Can you hear me? / Right? / Okay? / Does that make sense? / Any questions?；老师自问自答、设问、以及答辩时评委针对项目的提问都算）。\n"
-            "只输出 JSON，字段如下：\n"
-            "{\n"
-            "  \"is_question\": true/false,\n"
-            "  \"question_en\": \"完整问题的英文原文（若最新一句只是延续/补充上一句的问题，把完整问题合并进来；否则照抄最新一句）\",\n"
-            "  \"question_zh\": \"问题的中文翻译\",\n"
-            "  \"answer_zh\": \"中文参考答案\",\n"
-            "  \"answer_en\": \"自然口语化的英文参考答案\"\n"
-            "}\n"
-            "要求：\n"
-            "1. 不是提问时：is_question=false，其余字段填空字符串。\n"
-            "2. answer_zh 用简体中文，控制在 150 字以内；分点回答可用 1. 2. 3.\n"
-            "3. answer_en 控制在 100 词以内，像学生/助教在课堂上直接回答那样自然。\n"
-            "4. 概念解释先给一句话结论再给关键理由或例子；计算题给出关键步骤或结果。\n"
-            "5. 如果提供了课程/项目背景信息，回答必须优先依据背景中的事实（项目名称、需求编号、技术选型、数据、团队分工、已完成/未完成事项等），不要编造背景里没有的具体数字或结论。\n"
-            "6. 项目展示/答辩场景下，用项目成员的口吻回答评委或老师关于本项目的问题；不确定的地方说明是假设或未来工作。\n"
-            "7. 不要提及自己是 AI，不要输出 JSON 以外的内容。"
-        )
 
-    async def _chat_json(self, system: str, user: str, max_tokens: int, temperature: float):
+        base_system = (
+            "你是一位博学、善于讲解的课堂助教，正在实时协助学生回答老师/评委的提问。\n"
+            "你会收到模式说明、最近几句发言上下文，以及最新/指定的一句话。\n\n"
+            "【输出格式（必须严格遵守，不要用 JSON、不要用代码块、不要输出多余前后缀）】\n"
+            "如果是【自动检测】模式且最新一句不是需要回答的真实提问（例如只是陈述、过渡，或设备/口头禅如 Can you hear me / Can you see my screen / Right / Okay / Does that make sense / Any questions），只输出一行：\n"
+            "IS_QUESTION: no\n\n"
+            "如果是真实提问（包括老师提问、设问、答辩评委追问/质疑），或者是【手动回答】模式，请按以下顺序逐行输出：\n"
+            "IS_QUESTION: yes\n"
+            "Q_ZH: 问题的准确中文翻译（若最新一句承接上一句，请译出完整问题）\n"
+            "A_ZH: 简体中文参考答案（150 字以内，先一句话结论再给关键理由或分点 1. 2. 3.）\n"
+            "A_EN: 自然口语化的英文参考答案（100 词以内，像学生在课堂/答辩中直接口头回答）\n"
+            "Q_EN: （可选；仅当最新一句需要与上一句合并成完整英文问题时才输出这一行，否则省略）\n\n"
+            "【回答要求】\n"
+            "1. 回答必须优先依据下方课程/项目背景中的事实（项目名称、需求编号、技术选型、数据、分工、已完成/未完成限制等），绝不编造背景里没有的数字或结论。\n"
+            "2. 项目展示/答辩场景下，用项目成员的第一人称口吻回答；不确定的地方明确说明是假设或未来工作。\n"
+            "3. 不要提及自己是 AI，不要输出规定标签以外的说明。"
+        )
+        # 静态项目背景固定放在 system 消息末尾，保证自动与手动问答共用同一静态前缀以命中 Prompt Cache
+        if self.course_context:
+            self.system_prompt = f"{base_system}\n\n【课程/项目背景信息】\n{self.course_context}"
+        else:
+            self.system_prompt = base_system
+
+    def _build_user_message(self, context_lines, latest: str, speaker: str = "", force: bool = False) -> str:
+        parts = []
+        if force:
+            parts.append("模式：手动回答（用户主动点击了回答，请务必直接输出 IS_QUESTION: yes 并给出 Q_ZH、A_ZH、A_EN）")
+        else:
+            parts.append("模式：自动检测（先判断是否需要回答；不是问题则只输出 IS_QUESTION: no 并立即结束）")
+        if context_lines:
+            parts.append("最近课堂发言：")
+            parts.extend(f"- {line}" for line in context_lines)
+        who = f"（说话人：{speaker}）" if speaker else ""
+        label = "指定句子" if force else "最新一句"
+        parts.append(f"\n{label}{who}：{latest}")
+        return "\n".join(parts)
+
+    async def _chat_text(self, user: str, max_tokens: int = 750, temperature: float = 0.3) -> str:
         try:
             resp = await self.client.post(
                 f"{DEEPSEEK_BASE_URL}/chat/completions",
@@ -409,31 +617,94 @@ class QAAssistant:
                 json={
                     "model": self.model,
                     "messages": [
-                        {"role": "system", "content": system},
+                        {"role": "system", "content": self.system_prompt},
                         {"role": "user", "content": user},
                     ],
                     "temperature": temperature,
                     "max_tokens": max_tokens,
-                    "response_format": {"type": "json_object"},
                     "stream": False,
                 },
             )
             resp.raise_for_status()
-            content = resp.json()["choices"][0]["message"]["content"]
-            return _parse_json_object(content)
+            return (resp.json()["choices"][0]["message"]["content"] or "").strip()
         except Exception as exc:
-            print("[qa] DeepSeek 请求失败:", exc)
-            return None
+            print("[qa] DeepSeek 非流式请求失败:", exc)
+            return ""
 
-    async def respond(self, context_lines, latest: str):
+    async def respond_stream(self, context_lines, latest: str, speaker: str = "", force: bool = False):
+        """流式生成问答：yield {"event": "no" | "delta" | "done", ...}。"""
         if not self.enabled:
-            return None
-        parts = ["最近课堂发言："]
-        parts += [f"- {line}" for line in context_lines]
-        parts.append(f"\n最新一句：{latest}")
-        if self.course_context:
-            parts.append(f"\n课程/项目背景信息：\n{self.course_context}")
-        return await self._chat_json(self.respond_system, "\n".join(parts), max_tokens=800, temperature=0.3)
+            return
+        user = self._build_user_message(context_lines, latest, speaker=speaker, force=force)
+        headers = {
+            "Authorization": f"Bearer {DEEPSEEK_API_KEY}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": self.system_prompt},
+                {"role": "user", "content": user},
+            ],
+            "temperature": 0.3,
+            "max_tokens": 750,
+            "stream": True,
+        }
+        parser = QAStreamParser(force_yes=force)
+        last_emit = 0.0
+        last_sent_tuple = None
+        stream_failed = False
+
+        try:
+            async with self.client.stream(
+                "POST", f"{DEEPSEEK_BASE_URL}/chat/completions", headers=headers, json=payload
+            ) as resp:
+                resp.raise_for_status()
+                async for line in resp.aiter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        obj = json.loads(data)
+                    except Exception:
+                        continue
+                    choices = obj.get("choices") or []
+                    if not choices:
+                        continue
+                    piece = (choices[0].get("delta") or {}).get("content")
+                    if not piece:
+                        continue
+                    snap = parser.feed(piece)
+                    if not force and snap["status"] == "no":
+                        yield {"event": "no"}
+                        return
+                    if snap["status"] == "yes" and (
+                        snap["question_zh"] or snap["answer_zh"] or snap["answer_en"] or snap["question_en"]
+                    ):
+                        tup = (snap["question_en"], snap["question_zh"], snap["answer_zh"], snap["answer_en"])
+                        now = time.monotonic()
+                        if tup != last_sent_tuple and (last_sent_tuple is None or now - last_emit >= 0.08):
+                            last_emit = now
+                            last_sent_tuple = tup
+                            yield {"event": "delta", **snap}
+        except Exception as exc:
+            print("[qa] 流式请求失败，尝试回退普通请求:", exc)
+            stream_failed = True
+
+        snap = parser.finish()
+        if (stream_failed or not parser.raw.strip()) and not (snap["question_zh"] or snap["answer_zh"] or snap["answer_en"]):
+            fallback_text = await self._chat_text(user)
+            if fallback_text:
+                fb_parser = QAStreamParser(force_yes=force)
+                fb_parser.feed(fallback_text)
+                snap = fb_parser.finish()
+
+        if not force and snap["status"] == "no":
+            yield {"event": "no"}
+            return
+        yield {"event": "done", **snap}
 
 
 # ---------- 连接会话 ----------
@@ -451,6 +722,8 @@ class Session:
         self.ws_closed = False
         self.tasks = set()
         self.history = deque(maxlen=8)
+        self.last_subtitle = ("", "")
+        self.qa_auto_enabled = True
         self.qa_queue = asyncio.Queue()
         self.qa_worker_task = None
         self.next_qa_id = 1
@@ -535,6 +808,7 @@ class Session:
         payload = {"type": "subtitle", "id": sid, "text": text, "translation": "", "final": True}
         if speaker:
             payload["speaker"] = speaker
+        self.last_subtitle = (text, speaker)
         await self.send(payload)
         if self.translator.enabled:
             task = asyncio.create_task(self.translate_and_emit(sid, text))
@@ -542,7 +816,8 @@ class Session:
             task.add_done_callback(self.tasks.discard)
         if self.qa.enabled:
             self.history.append(label)
-            self.qa_queue.put_nowait((list(self.history), text))
+            if self.qa_auto_enabled:
+                self.qa_queue.put_nowait((list(self.history), text, speaker))
 
     async def translate_and_emit(self, sid: int, text: str):
         accumulated = ""
@@ -568,17 +843,22 @@ class Session:
 
     async def qa_worker(self):
         while True:
-            context, latest = await self.qa_queue.get()
+            context, latest, speaker = await self.qa_queue.get()
             try:
-                await self.handle_qa(context, latest)
+                await self.handle_qa(context, latest, speaker)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 print("[qa] 处理失败:", exc)
 
-    async def handle_qa(self, context, latest: str):
+    async def handle_qa(self, context, latest: str, speaker: str = ""):
+        if not self.qa_auto_enabled:
+            return
+        allowed, is_priority = speaker_allows_auto_qa(speaker)
+        if not allowed:
+            return
         # 1) 本地启发式快速过滤：陈述句/口头禅直接跳过，不调用 LLM
-        if not looks_like_question(latest):
+        if not looks_like_question(latest, relaxed=is_priority):
             return
         norm = re.sub(r"[^a-z0-9]+", "", latest.lower())
         now = time.monotonic()
@@ -592,43 +872,168 @@ class Session:
         qid = self.next_qa_id
         self.next_qa_id += 1
         q_en_initial = latest.strip()
-        # 2) 立即弹出问题卡片（英文原文），中文翻译和答案稍后由同一次 LLM 调用补齐
-        print(f"[{time.strftime('%H:%M:%S')}] [提问候选] {q_en_initial}", flush=True)
+        # 2) 立即推送候选问题，随后流式补齐问题翻译与中英文答案
+        who = f"({speaker}) " if speaker else ""
+        print(f"[{time.strftime('%H:%M:%S')}] [提问候选] {who}{q_en_initial}", flush=True)
         await self.send(
             {
                 "type": "qa",
                 "event": "question",
                 "id": qid,
+                "manual": False,
+                "speaker": speaker,
                 "question_en": q_en_initial,
                 "question_zh": "",
             }
         )
-        res = await self.qa.respond(context, latest)
-        if not res or not res.get("is_question"):
-            # 误报：撤销卡片并回滚去重标记
-            if self.last_question_norm == norm:
+        await self._stream_qa_answer(
+            qid=qid,
+            context=context,
+            latest=latest,
+            speaker=speaker,
+            q_en_initial=q_en_initial,
+            force=False,
+            dedupe_norm=norm,
+        )
+
+    async def handle_qa_manual(self, text: str = "", speaker: str = ""):
+        if not self.qa.enabled:
+            return
+        target_text = " ".join(str(text or "").split()).strip()
+        target_speaker = str(speaker or "").strip()
+        if not target_text:
+            target_text, target_speaker = self.last_subtitle
+        if not target_text:
+            return
+        qid = self.next_qa_id
+        self.next_qa_id += 1
+        context = list(self.history)
+        if not context or target_text not in context[-1]:
+            label = f"{target_speaker}: {target_text}" if target_speaker else target_text
+            context.append(label)
+        who = f"({target_speaker}) " if target_speaker else ""
+        print(f"[{time.strftime('%H:%M:%S')}] [手动问答] {who}{target_text}", flush=True)
+        await self.send(
+            {
+                "type": "qa",
+                "event": "question",
+                "id": qid,
+                "manual": True,
+                "speaker": target_speaker,
+                "question_en": target_text,
+                "question_zh": "",
+            }
+        )
+        await self._stream_qa_answer(
+            qid=qid,
+            context=context,
+            latest=target_text,
+            speaker=target_speaker,
+            q_en_initial=target_text,
+            force=True,
+            dedupe_norm="",
+        )
+
+    async def _stream_qa_answer(
+        self,
+        qid: int,
+        context,
+        latest: str,
+        speaker: str,
+        q_en_initial: str,
+        force: bool,
+        dedupe_norm: str,
+    ):
+        final_snap = None
+        async for ev in self.qa.respond_stream(context, latest, speaker=speaker, force=force):
+            etype = ev.get("event")
+            if etype == "no":
+                if dedupe_norm and self.last_question_norm == dedupe_norm:
+                    self.last_question_norm = ""
+                await self.send({"type": "qa", "event": "dismiss", "id": qid})
+                return
+            if etype == "delta":
+                await self.send(
+                    {
+                        "type": "qa",
+                        "event": "delta",
+                        "id": qid,
+                        "manual": force,
+                        "speaker": speaker,
+                        "question_en": ev.get("question_en") or q_en_initial,
+                        "question_zh": ev.get("question_zh") or "",
+                        "answer_zh": ev.get("answer_zh") or "",
+                        "answer_en": ev.get("answer_en") or "",
+                    }
+                )
+            elif etype == "done":
+                final_snap = ev
+
+        if not final_snap or (not force and final_snap.get("status") == "no"):
+            if dedupe_norm and self.last_question_norm == dedupe_norm:
                 self.last_question_norm = ""
             await self.send({"type": "qa", "event": "dismiss", "id": qid})
             return
-        q_en = str(res.get("question_en") or "").strip() or q_en_initial
-        q_zh = str(res.get("question_zh") or "").strip()
-        answer_zh = str(res.get("answer_zh") or "").strip()
-        answer_en = str(res.get("answer_en") or "").strip()
+
+        q_en = (final_snap.get("question_en") or "").strip() or q_en_initial
+        q_zh = (final_snap.get("question_zh") or "").strip()
+        answer_zh = (final_snap.get("answer_zh") or "").strip()
+        answer_en = (final_snap.get("answer_en") or "").strip()
         if not (q_zh or answer_zh or answer_en):
-            await self.send({"type": "qa", "event": "dismiss", "id": qid})
+            if force:
+                await self.send(
+                    {
+                        "type": "qa",
+                        "event": "answer",
+                        "id": qid,
+                        "manual": True,
+                        "speaker": speaker,
+                        "question_en": q_en,
+                        "question_zh": "",
+                        "answer_zh": "",
+                        "answer_en": "",
+                    }
+                )
+            else:
+                if dedupe_norm and self.last_question_norm == dedupe_norm:
+                    self.last_question_norm = ""
+                await self.send({"type": "qa", "event": "dismiss", "id": qid})
             return
+
         print(f"[{time.strftime('%H:%M:%S')}] [答案] {(answer_zh or answer_en or q_zh)[:60]}", flush=True)
         await self.send(
             {
                 "type": "qa",
                 "event": "answer",
                 "id": qid,
+                "manual": force,
+                "speaker": speaker,
                 "question_en": q_en,
                 "question_zh": q_zh,
                 "answer_zh": answer_zh,
                 "answer_en": answer_en,
             }
         )
+
+    async def handle_control_cmd(self, cmd: dict) -> bool:
+        """处理前端发来的控制命令；返回 True 表示已消费。"""
+        ctype = cmd.get("type")
+        if ctype == "qa_toggle":
+            self.qa_auto_enabled = bool(cmd.get("enabled", True))
+            print(f"[qa] 自动问答已{'开启' if self.qa_auto_enabled else '暂停'}", flush=True)
+            return True
+        if ctype == "manual_qa":
+            if self.qa.enabled:
+                task = asyncio.create_task(
+                    self.handle_qa_manual(cmd.get("text") or "", cmd.get("speaker") or "")
+                )
+                self.tasks.add(task)
+                task.add_done_callback(self.tasks.discard)
+            return True
+        if ctype == "ping":
+            await self.send({"type": "pong"})
+            return True
+        return False
 
     async def run(self):
         if self.qa.enabled:
@@ -641,6 +1046,8 @@ class Session:
                     try:
                         cmd = json.loads(msg.data)
                     except Exception:
+                        continue
+                    if await self.handle_control_cmd(cmd):
                         continue
                     if cmd.get("type") == "stop":
                         await self.maybe_process(flush=True)
@@ -683,14 +1090,14 @@ class CaptionSession(Session):
                         cmd = json.loads(msg.data)
                     except Exception:
                         continue
+                    if await self.handle_control_cmd(cmd):
+                        continue
                     ctype = cmd.get("type")
                     if ctype == "caption":
                         text = " ".join(str(cmd.get("text") or "").split()).strip()
                         speaker = str(cmd.get("speaker") or "").strip()
                         if text:
                             await self.on_caption(text, speaker)
-                    elif ctype == "ping":
-                        await self.send({"type": "pong"})
                     elif ctype == "stop":
                         break
         finally:
@@ -711,6 +1118,8 @@ def health(request: web.Request):
         "target": TARGET_LANG,
         "translate": translator.enabled,
         "qa": qa.enabled,
+        "qa_only_speakers": QA_ONLY_SPEAKERS,
+        "qa_ignore_speakers": QA_IGNORE_SPEAKERS,
         "vad": _VAD_BACKEND,
     }
     return web.json_response(body, headers={"Access-Control-Allow-Origin": "*"})
@@ -806,7 +1215,11 @@ async def main():
     lazy_note = "（抓取字幕模式不需要；音频模式首次使用时加载）" if stt.name == "local" else ""
     print(f" 语音识别:   {stt.name} / {stt.model_name} / 源语言={STT_LANGUAGE or 'auto'}{lazy_note}")
     print(f" 翻译引擎:   {'DeepSeek ' + TRANSLATE_MODEL if translator.enabled else '未配置（只显示原文）'} -> {TARGET_LANG}")
-    print(f" AI 问答:    {'开启（' + QA_MODEL + '）' if qa.enabled else '关闭（需要 DEEPSEEK_API_KEY 且 QA_ENABLED=true）'}")
+    print(f" AI 问答:    {'开启（' + QA_MODEL + '，流式 + Prompt Cache 前置）' if qa.enabled else '关闭（需要 DEEPSEEK_API_KEY 且 QA_ENABLED=true）'}")
+    if qa.enabled and (QA_ONLY_SPEAKERS or QA_IGNORE_SPEAKERS):
+        only_s = ", ".join(QA_ONLY_SPEAKERS) if QA_ONLY_SPEAKERS else "全部"
+        ign_s = ", ".join(QA_IGNORE_SPEAKERS) if QA_IGNORE_SPEAKERS else "无"
+        print(f" 问答说话人: 仅监听=[{only_s}] | 忽略=[{ign_s}]")
     print(f" VAD 后端:   {_VAD_BACKEND}")
     print(" 保持本窗口打开，回到 Chrome 的 Teams 页面点扩展图标即可。按 Ctrl+C 退出。")
     print("=" * 56, flush=True)

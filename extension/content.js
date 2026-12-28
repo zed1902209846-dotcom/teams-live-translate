@@ -3,10 +3,15 @@
   window.__teamsLiveTranslateLoaded = true;
 
   const MAX_FINALS = 3;
+  const MAX_QA_HISTORY = 12;
   const state = {
     finals: [],
     partial: null,
-    qa: null,
+    qaHistory: [],
+    qaIndex: -1,
+    qaVisible: false,
+    qaPending: null,
+    qaAutoEnabled: true,
     translateEnabled: true,
     status: 'idle',
   };
@@ -73,6 +78,14 @@
           line-height: 1.3;
         }
         .btns button:hover { background: rgba(148, 163, 184, 0.32); color: #fff; }
+        .btns button.qa-on { background: rgba(34, 197, 94, 0.22); color: #86efac; }
+        .btns button.qa-on:hover { background: rgba(34, 197, 94, 0.35); color: #dcfce7; }
+        .btns button.qa-off { background: rgba(100, 116, 139, 0.22); color: #94a3b8; }
+        .btns button.ask-btn { background: rgba(251, 191, 36, 0.2); color: #fde68a; }
+        .btns button.ask-btn:hover { background: rgba(251, 191, 36, 0.34); color: #fffbeb; }
+        .btns button.hist-btn { display: none; background: rgba(129, 140, 248, 0.22); color: #c7d2fe; }
+        .btns button.hist-btn.show { display: inline-block; }
+        .btns button.hist-btn:hover { background: rgba(129, 140, 248, 0.36); color: #fff; }
         .body { padding: 12px 16px 14px; }
         .subs { display: flex; flex-direction: column; gap: 10px; max-height: 34vh; overflow-y: auto; scrollbar-width: thin; }
         .qa {
@@ -83,7 +96,7 @@
           background: rgba(251, 191, 36, 0.08);
           border: 1px solid rgba(251, 191, 36, 0.28);
           border-left: 3px solid #fbbf24;
-          max-height: 32vh;
+          max-height: 34vh;
           overflow-y: auto;
           scrollbar-width: thin;
         }
@@ -92,21 +105,52 @@
         .qa-head {
           display: flex;
           align-items: center;
-          gap: 8px;
+          gap: 7px;
           margin-bottom: 7px;
           font-size: 11.5px;
           color: #fbbf24;
           font-weight: 600;
           letter-spacing: 0.3px;
+          flex-wrap: wrap;
         }
         .qa-head .tag {
           background: rgba(251, 191, 36, 0.16);
           border-radius: 999px;
           padding: 2px 8px;
         }
+        .qa-head .tag.manual {
+          background: rgba(129, 140, 248, 0.22);
+          color: #c7d2fe;
+        }
         .qa-head .ai-tag { color: #94a3b8; font-weight: 500; }
-        .qa-close {
+        .qa-head .checking {
+          color: #6ee7b7;
+          font-weight: 500;
+          font-size: 11px;
+          background: rgba(52, 211, 153, 0.14);
+          border-radius: 999px;
+          padding: 1px 7px;
+        }
+        .qa-nav {
           margin-left: auto;
+          display: flex;
+          align-items: center;
+          gap: 4px;
+        }
+        .qa-nav button {
+          border: none;
+          background: rgba(148, 163, 184, 0.18);
+          color: #cbd5e1;
+          border-radius: 5px;
+          padding: 2px 6px;
+          font-size: 11px;
+          cursor: pointer;
+        }
+        .qa-nav button:hover:not(:disabled) { background: rgba(148, 163, 184, 0.35); color: #fff; }
+        .qa-nav button:disabled { opacity: 0.35; cursor: not-allowed; }
+        .qa-nav .page { color: #94a3b8; font-size: 11px; font-weight: 500; min-width: 28px; text-align: center; }
+        .qa-close {
+          margin-left: 6px;
           border: none;
           background: transparent;
           color: #94a3b8;
@@ -114,6 +158,7 @@
           font-size: 12px;
           padding: 2px 4px;
         }
+        .qa-close.alone { margin-left: auto; }
         .qa-close:hover { color: #fff; }
         .q-en { font-size: max(12.5px, calc(var(--fs, 19px) * 0.78)); line-height: 1.45; color: #fde68a; }
         .q-zh {
@@ -156,9 +201,23 @@
         }
         .a-pending { font-size: 12.5px; color: #94a3b8; }
         .seg { padding-left: 10px; border-left: 2px solid rgba(129, 140, 248, 0.55); }
-        .seg.old { opacity: 0.62; }
-        .src { font-size: max(12px, calc(var(--fs, 19px) * 0.74)); line-height: 1.45; color: #a5b4fc; }
+        .seg.old { opacity: 0.68; }
+        .src-row { display: flex; align-items: flex-start; gap: 8px; }
+        .src { flex: 1; font-size: max(12px, calc(var(--fs, 19px) * 0.74)); line-height: 1.45; color: #a5b4fc; }
         .src .spk { color: #f1f5f9; opacity: 0.78; font-weight: 600; }
+        .seg-ask {
+          flex: none;
+          border: none;
+          background: rgba(251, 191, 36, 0.14);
+          color: #fde68a;
+          border-radius: 5px;
+          padding: 1px 6px;
+          font-size: 11px;
+          cursor: pointer;
+          opacity: 0.58;
+          line-height: 1.5;
+        }
+        .seg:hover .seg-ask, .seg-ask:hover { opacity: 1; background: rgba(251, 191, 36, 0.3); color: #fffbeb; }
         .zh { font-size: var(--fs, 19px); line-height: 1.5; color: #f8fafc; margin-top: 2px; white-space: pre-wrap; word-break: break-word; }
         .zh.pending { color: #64748b; font-size: 12px; }
         .partial { border-left-color: rgba(52, 211, 153, 0.7); }
@@ -172,6 +231,9 @@
           <span class="title">Teams 实时翻译</span>
           <span class="status">等待开始…</span>
           <span class="btns">
+            <button data-act="qa-toggle" class="qa-on" title="开启或暂停自动检测老师提问（自己讲 PPT 时可暂停）">问答:开</button>
+            <button data-act="ask-last" class="ask-btn" title="手动针对最新一句字幕生成参考答案">答上句</button>
+            <button data-act="qa-history" class="hist-btn" title="重新展开问答历史">历史</button>
             <button data-act="smaller" title="缩小字幕">A-</button>
             <button data-act="bigger" title="放大字幕">A+</button>
             <button data-act="close" title="隐藏">隐藏</button>
@@ -192,6 +254,8 @@
       qa: shadow.querySelector('.qa'),
       subs: shadow.querySelector('.subs'),
       hint: shadow.querySelector('.hint'),
+      qaToggleBtn: shadow.querySelector('button[data-act="qa-toggle"]'),
+      histBtn: shadow.querySelector('button[data-act="qa-history"]'),
     };
     els.bar.querySelectorAll('button').forEach((btn) => {
       btn.addEventListener('pointerdown', (e) => e.stopPropagation());
@@ -206,11 +270,81 @@
         } else if (act === 'smaller') {
           fontSize = Math.max(13, fontSize - 2);
           applyFontSize();
+        } else if (act === 'qa-toggle') {
+          setQaAutoEnabled(!state.qaAutoEnabled, true);
+        } else if (act === 'ask-last') {
+          triggerManualQA();
+        } else if (act === 'qa-history') {
+          if (state.qaHistory.length > 0) {
+            if (state.qaIndex < 0 || state.qaIndex >= state.qaHistory.length) {
+              state.qaIndex = state.qaHistory.length - 1;
+            }
+            state.qaVisible = true;
+            renderQA();
+          }
         }
       });
     });
     enableDrag();
     (document.body || document.documentElement).appendChild(host);
+    syncQaToggleUI();
+    restoreQaToggleFromStorage();
+  }
+
+  function syncQaToggleUI() {
+    if (!els.qaToggleBtn) return;
+    els.qaToggleBtn.textContent = state.qaAutoEnabled ? '问答:开' : '问答:关';
+    els.qaToggleBtn.classList.toggle('qa-on', state.qaAutoEnabled);
+    els.qaToggleBtn.classList.toggle('qa-off', !state.qaAutoEnabled);
+  }
+
+  function setQaAutoEnabled(enabled, persist) {
+    state.qaAutoEnabled = !!enabled;
+    syncQaToggleUI();
+    if (chrome.runtime && chrome.runtime.sendMessage) {
+      chrome.runtime
+        .sendMessage({ target: 'background', type: 'qa-toggle', enabled: state.qaAutoEnabled })
+        .catch(() => {});
+    }
+    if (persist && chrome.storage && chrome.storage.local) {
+      chrome.storage.local.set({ qaAutoEnabled: state.qaAutoEnabled }).catch(() => {});
+    }
+  }
+
+  function restoreQaToggleFromStorage() {
+    if (!chrome.storage || !chrome.storage.local) return;
+    chrome.storage.local
+      .get('qaAutoEnabled')
+      .then((res) => {
+        if (typeof res.qaAutoEnabled === 'boolean') {
+          setQaAutoEnabled(res.qaAutoEnabled, false);
+        }
+      })
+      .catch(() => {});
+  }
+
+  function triggerManualQA(text, speaker) {
+    let targetText = String(text || '').trim();
+    let targetSpeaker = String(speaker || '').trim();
+    if (!targetText) {
+      if (state.finals.length > 0) {
+        const last = state.finals[state.finals.length - 1];
+        targetText = last.text || '';
+        targetSpeaker = last.speaker || '';
+      } else if (state.partial && state.partial.text) {
+        targetText = state.partial.text;
+        targetSpeaker = state.partial.speaker || '';
+      }
+    }
+    if (!targetText) {
+      setHint('暂无可回答的字幕，等有人说完一句话后再点「答上句」。');
+      return;
+    }
+    if (chrome.runtime && chrome.runtime.sendMessage) {
+      chrome.runtime
+        .sendMessage({ target: 'background', type: 'manual-qa', text: targetText, speaker: targetSpeaker })
+        .catch(() => {});
+    }
   }
 
   function applyFontSize() {
@@ -265,12 +399,21 @@
     state.finals.forEach((seg, i) => {
       const isOld = i < state.finals.length - 1 || state.partial;
       const wrap = el('div', 'seg' + (isOld ? ' old' : ''));
+      const srcRow = el('div', 'src-row');
       const srcLine = el('div', 'src');
       if (seg.speaker) {
         srcLine.appendChild(el('span', 'spk', seg.speaker + ' · '));
       }
       srcLine.appendChild(document.createTextNode(seg.text));
-      wrap.appendChild(srcLine);
+      srcRow.appendChild(srcLine);
+      const askBtn = el('button', 'seg-ask', '问');
+      askBtn.title = '用这一句手动生成参考答案';
+      askBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        triggerManualQA(seg.text, seg.speaker);
+      });
+      srcRow.appendChild(askBtn);
+      wrap.appendChild(srcRow);
       if (seg.zh) {
         wrap.appendChild(el('div', 'zh', seg.zh));
       } else if (state.translateEnabled) {
@@ -291,10 +434,24 @@
     els.subs.scrollTop = els.subs.scrollHeight;
   }
 
+  function syncHistoryButton() {
+    if (!els.histBtn) return;
+    const count = state.qaHistory.length;
+    const showBtn = count > 0 && !state.qaVisible;
+    els.histBtn.classList.toggle('show', showBtn);
+    if (showBtn) {
+      els.histBtn.textContent = `历史(${count})`;
+    }
+  }
+
   function renderQA() {
     if (!els.qa) return;
+    syncHistoryButton();
+    const prevScroll = els.qa.scrollTop;
+    const showingHistory = state.qaVisible && state.qaIndex >= 0 && state.qaIndex < state.qaHistory.length;
+    const qa = showingHistory ? state.qaHistory[state.qaIndex] : state.qaPending;
+
     els.qa.textContent = '';
-    const qa = state.qa;
     if (!qa) {
       els.qa.classList.remove('show');
       return;
@@ -302,11 +459,53 @@
     els.qa.classList.add('show');
 
     const head = el('div', 'qa-head');
-    head.appendChild(el('span', 'tag', '老师提问'));
-    head.appendChild(el('span', 'ai-tag', 'AI 识别'));
-    const close = el('button', 'qa-close', '✕ 收起');
+    head.appendChild(el('span', 'tag' + (qa.manual ? ' manual' : ''), qa.manual ? '手动问答' : '老师提问'));
+    if (qa.speaker) {
+      head.appendChild(el('span', 'ai-tag', qa.speaker));
+    } else {
+      head.appendChild(el('span', 'ai-tag', qa.manual ? '已触发' : 'AI 识别'));
+    }
+    if (showingHistory && state.qaPending) {
+      head.appendChild(el('span', 'checking', '检测新提问…'));
+    } else if (qa.streaming) {
+      head.appendChild(el('span', 'checking', '流式生成中…'));
+    }
+
+    const total = state.qaHistory.length;
+    if (showingHistory && total > 1) {
+      const nav = el('span', 'qa-nav');
+      const prevBtn = el('button', '', '◀');
+      prevBtn.title = '上一条问答';
+      prevBtn.disabled = state.qaIndex <= 0;
+      prevBtn.addEventListener('click', () => {
+        if (state.qaIndex > 0) {
+          state.qaIndex -= 1;
+          renderQA();
+        }
+      });
+      const page = el('span', 'page', `${state.qaIndex + 1}/${total}`);
+      const nextBtn = el('button', '', '▶');
+      nextBtn.title = '下一条问答';
+      nextBtn.disabled = state.qaIndex >= total - 1;
+      nextBtn.addEventListener('click', () => {
+        if (state.qaIndex < state.qaHistory.length - 1) {
+          state.qaIndex += 1;
+          renderQA();
+        }
+      });
+      nav.appendChild(prevBtn);
+      nav.appendChild(page);
+      nav.appendChild(nextBtn);
+      head.appendChild(nav);
+    }
+
+    const close = el('button', 'qa-close' + (!(showingHistory && total > 1) ? ' alone' : ''), '✕ 收起');
     close.addEventListener('click', () => {
-      state.qa = null;
+      if (showingHistory) {
+        state.qaVisible = false;
+      } else {
+        state.qaPending = null;
+      }
       renderQA();
     });
     head.appendChild(close);
@@ -316,19 +515,57 @@
     if (qa.question_zh) {
       els.qa.appendChild(el('div', 'q-zh', qa.question_zh));
     } else {
-      els.qa.appendChild(el('div', 'q-zh pending', '问题翻译生成中…'));
+      els.qa.appendChild(el('div', 'q-zh pending', qa.pending ? '正在判断并翻译问题…' : '问题翻译生成中…'));
     }
 
     const ans = el('div', 'qa-answer');
     ans.appendChild(el('div', 'a-label', '参考答案（AI 生成，仅供参考）'));
-    if (qa.pending) {
+    const hasAnswer = !!(qa.answer_zh || qa.answer_en);
+    if (!hasAnswer && (qa.pending || qa.streaming)) {
       ans.appendChild(el('div', 'a-pending', '正在生成参考答案…'));
-    } else {
+    } else if (hasAnswer) {
       if (qa.answer_zh) ans.appendChild(el('div', 'a-zh', qa.answer_zh));
       if (qa.answer_en) ans.appendChild(el('div', 'a-en', qa.answer_en));
-      if (!qa.answer_zh && !qa.answer_en) ans.appendChild(el('div', 'a-pending', '答案生成失败，请稍后再试。'));
+    } else {
+      ans.appendChild(el('div', 'a-pending', '未能生成参考答案，请点「答上句」重试。'));
     }
     els.qa.appendChild(ans);
+    els.qa.scrollTop = prevScroll;
+  }
+
+  function upsertConfirmedQA(msg, streaming) {
+    let idx = state.qaHistory.findIndex((item) => item.id === msg.id);
+    if (idx === -1) {
+      const entry = {
+        id: msg.id,
+        manual: !!msg.manual,
+        speaker: msg.speaker || '',
+        question_en: msg.question_en || '',
+        question_zh: msg.question_zh || '',
+        answer_zh: msg.answer_zh || '',
+        answer_en: msg.answer_en || '',
+        streaming: !!streaming,
+      };
+      state.qaHistory.push(entry);
+      if (state.qaHistory.length > MAX_QA_HISTORY) {
+        state.qaHistory.shift();
+        if (state.qaIndex > 0) state.qaIndex -= 1;
+      }
+      idx = state.qaHistory.length - 1;
+      state.qaIndex = idx;
+      state.qaVisible = true;
+    } else {
+      const entry = state.qaHistory[idx];
+      if (msg.question_en) entry.question_en = msg.question_en;
+      if (msg.question_zh) entry.question_zh = msg.question_zh;
+      if (msg.answer_zh) entry.answer_zh = msg.answer_zh;
+      if (msg.answer_en) entry.answer_en = msg.answer_en;
+      if (msg.speaker) entry.speaker = msg.speaker;
+      entry.streaming = !!streaming;
+    }
+    if (state.qaPending && state.qaPending.id === msg.id) {
+      state.qaPending = null;
+    }
   }
 
   function setOverlayStatus(status, message) {
@@ -602,12 +839,15 @@
       host.style.display = 'block';
       state.finals = [];
       state.partial = null;
-      state.qa = null;
+      state.qaHistory = [];
+      state.qaIndex = -1;
+      state.qaVisible = false;
+      state.qaPending = null;
       state.translateEnabled = true;
       setHint('');
       renderSubs();
       renderQA();
-      setOverlayStatus('idle', '等待音频…');
+      setOverlayStatus('idle', '等待字幕…');
       applyFontSize();
       return;
     }
@@ -660,27 +900,34 @@
 
     if (msg.type === 'qa') {
       if (msg.event === 'question') {
-        state.qa = {
-          id: msg.id,
-          question_en: msg.question_en || '',
-          question_zh: msg.question_zh || '',
-          answer_zh: '',
-          answer_en: '',
-          pending: true,
-        };
+        if (msg.manual) {
+          // 手动触发：100% 展示，直接进入历史最新一条
+          upsertConfirmedQA(msg, true);
+        } else {
+          // 自动候选：若当前正在查看真答案，只记录 qaPending 并在头部提示，绝不覆盖正在看的真答案
+          state.qaPending = {
+            id: msg.id,
+            manual: false,
+            speaker: msg.speaker || '',
+            question_en: msg.question_en || '',
+            question_zh: msg.question_zh || '',
+            answer_zh: '',
+            answer_en: '',
+            pending: true,
+          };
+        }
+        renderQA();
+      } else if (msg.event === 'delta') {
+        // 模型已确认是真问题并开始流式吐出：晋升进历史并实时刷新
+        upsertConfirmedQA(msg, true);
         renderQA();
       } else if (msg.event === 'answer') {
-        if (state.qa && state.qa.id === msg.id) {
-          if (msg.question_en) state.qa.question_en = msg.question_en;
-          if (msg.question_zh) state.qa.question_zh = msg.question_zh;
-          state.qa.answer_zh = msg.answer_zh || '';
-          state.qa.answer_en = msg.answer_en || '';
-          state.qa.pending = false;
-          renderQA();
-        }
+        upsertConfirmedQA(msg, false);
+        renderQA();
       } else if (msg.event === 'dismiss') {
-        if (state.qa && state.qa.id === msg.id) {
-          state.qa = null;
+        // 误报撤销：只清掉对应的 qaPending，保留正在查看的历史真答案
+        if (state.qaPending && state.qaPending.id === msg.id) {
+          state.qaPending = null;
           renderQA();
         }
       }
