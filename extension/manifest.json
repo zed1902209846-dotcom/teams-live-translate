@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "Teams 实时翻译字幕",
+  "version": "0.1.0",
+  "description": "捕获 Teams 网页版会议的标签页音频，实时转写并翻译为中文悬浮字幕。",
+  "permissions": ["tabCapture", "offscreen", "activeTab", "storage", "scripting"],
+  "host_permissions": [
+    "https://teams.microsoft.com/*",
+    "https://teams.cloud.microsoft/*",
+    "https://teams.live.com/*",
+    "http://127.0.0.1:8765/*",
+    "http://localhost:8765/*"
+  ],
+  "background": { "service_worker": "background.js" },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Teams 实时翻译字幕"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://teams.microsoft.com/*",
+        "https://teams.cloud.microsoft/*",
+        "https://teams.live.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

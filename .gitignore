@@ -1,0 +1,15 @@
+# macOS
+.DS_Store
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+server/.venv/
+
+# 本地配置与密钥（不要提交）
+server/.env
+
+# 个人课程/项目背景与展示资料（自己保存，不随仓库分享）
+server/context.md
+prep/

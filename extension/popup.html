@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="popup.css" />
+    <title>Teams 实时翻译字幕</title>
+  </head>
+  <body>
+    <div class="wrap">
+      <h1>Teams 实时翻译字幕</h1>
+
+      <div class="row server">
+        <span id="dot" class="dot off"></span>
+        <span id="serverText">正在检查本地服务…</span>
+      </div>
+      <div id="route" class="route"></div>
+
+      <div class="mode">
+        <label class="mode-opt"><input type="radio" name="mode" value="captions" checked /> 抓取 Teams 实时字幕 <span>推荐</span></label>
+        <label class="mode-opt"><input type="radio" name="mode" value="audio" /> 捕获标签页音频（Whisper）</label>
+      </div>
+      <div id="modeTip" class="tip"></div>
+
+      <div class="actions">
+        <button id="start" class="primary">开始翻译</button>
+        <button id="stop" disabled>停止</button>
+      </div>
+
+      <div id="status" class="status">在 Teams 会议标签页中点击「开始翻译」。</div>
+
+      <details>
+        <summary>使用前须知</summary>
+        <ol>
+          <li>先启动本机服务（双击 server/start.command）。</li>
+          <li>打开浏览器版 Teams 会议，并保持该标签页处于当前标签页。</li>
+          <li>抓取字幕模式：在会议里打开 Teams 实时字幕（Ctrl+Shift+L）。</li>
+          <li>点击「开始翻译」，页面底部会出现悬浮字幕与问答卡片。</li>
+          <li>会议结束后点「停止」；关闭标签页也会自动停止。</li>
+        </ol>
+      </details>
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>
